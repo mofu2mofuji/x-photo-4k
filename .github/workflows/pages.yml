@@ -1,0 +1,57 @@
+name: Deploy to GitHub Pages
+
+# アプリ本体は秘密のフォルダ（リポジトリシークレット SITE_PATH）の下に配置する。
+# サイトのトップは 404 になるため、URL を知っている人しかアプリを開けない。
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+  actions: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build site
+        env:
+          SITE_PATH: ${{ secrets.SITE_PATH }}
+        run: |
+          test -n "$SITE_PATH" || { echo "SITE_PATH secret is missing"; exit 1; }
+          mkdir -p "_site/$SITE_PATH"
+          cp -r index.html style.css app.js worker.js sw.js manifest.webmanifest \
+                icon.svg icon-192.png icon-512.png models "_site/$SITE_PATH/"
+          printf '<!doctype html><meta charset="utf-8"><meta name="robots" content="noindex"><title>404</title><p>404</p>\n' > _site/404.html
+          printf 'User-agent: *\nDisallow: /\n' > _site/robots.txt
+          tar --directory _site -cf "$RUNNER_TEMP/artifact.tar" .
+
+      - name: Upload artifact
+        id: upload
+        uses: actions/upload-artifact@v4
+        with:
+          name: github-pages
+          path: ${{ runner.temp }}/artifact.tar
+          retention-days: 1
+          if-no-files-found: error
+
+      - name: Deploy
+        uses: actions/deploy-pages@v4
+
+      # 公開リポジトリの成果物は誰でもダウンロードできるため、配置後すぐに削除する
+      - name: Delete artifact
+        if: always() && steps.upload.outputs.artifact-id != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api -X DELETE "repos/${{ github.repository }}/actions/artifacts/${{ steps.upload.outputs.artifact-id }}"
