@@ -1,7 +1,7 @@
 // 1) アプリ本体をキャッシュしてオフラインでも起動（ネットワーク優先）
 // 2) COOP/COEP ヘッダーを付与して crossOriginIsolated を有効化
 //    → GPU が使えない端末でも AI 処理をマルチスレッド（WebAssembly threads）で高速化
-const CACHE = 'xphoto4k-v3';
+const CACHE = 'xphoto4k-v4';
 const SHELL = ['./', 'index.html', 'style.css', 'app.js', 'worker.js', 'icon.svg', 'manifest.webmanifest',
   'models/realesr-general-x4v3-dn05.onnx'];
 

@@ -70,9 +70,9 @@ async function aiUpscale(bitmap, targetW, targetH, mime, handlers) {
 // ---------- ツイート解析 ----------
 function parseTweet(text) {
   const s = (text || '').trim();
-  const m = s.match(/(?:twitter\.com|x\.com|fxtwitter\.com|vxtwitter\.com|fixupx\.com|fixvx\.com|nitter\.[^/]+)\/(?:[^/?#]+|i(?:\/web)?)\/status(?:es)?\/(\d+)(?:\/photo\/(\d))?/i);
-  if (m) return { id: m[1], photo: m[2] ? Number(m[2]) : null };
-  if (/^\d{5,25}$/.test(s)) return { id: s, photo: null };
+  const m = s.match(/(?:twitter\.com|x\.com|fxtwitter\.com|vxtwitter\.com|fixupx\.com|fixvx\.com|nitter\.[^/]+)\/(?:[^/?#]+|i(?:\/web)?)\/status(?:es)?\/(\d+)(?:\/(?:photo|video)\/(\d))?/i);
+  if (m) return { id: m[1], index: m[2] ? Number(m[2]) : null };
+  if (/^\d{5,25}$/.test(s)) return { id: s, index: null };
   return null;
 }
 
@@ -90,20 +90,55 @@ async function fetchJson(url) {
   return r.json();
 }
 
-async function getTweetPhotos(id) {
+// 動画は MP4 の中で最もビットレートが高いもの（＝Xにある最高画質）を選ぶ
+function bestMp4(variants, fallback) {
+  const mp4 = (variants || []).filter((v) => (v.content_type || v.type) === 'video/mp4' && v.url);
+  mp4.sort((a, b) => (b.bitrate || 0) - (a.bitrate || 0));
+  return mp4[0]?.url || (fallback && !/\.m3u8/.test(fallback) ? fallback : null);
+}
+
+// 写真・動画・GIF をツイート内の順番どおりに返す
+async function getTweetMedia(id) {
   // 1) FxTwitter API
   try {
     const j = await fetchJson(`https://api.fxtwitter.com/status/${id}`);
     const t = j.tweet;
     if (t) {
-      const photos = (t.media?.photos || []).map((p) => p.url);
-      return { author: t.author?.screen_name || 'x', photos };
+      const m = t.media || {};
+      const all = m.all || [...(m.photos || []), ...(m.videos || [])];
+      const items = all.map((x) => x.type === 'photo'
+        ? { kind: 'photo', url: x.url }
+        : { kind: x.type === 'gif' ? 'gif' : 'video', url: bestMp4(x.variants, x.url),
+            width: x.width, height: x.height, thumb: x.thumbnail_url });
+      return { author: t.author?.screen_name || 'x', items };
     }
   } catch (e) { console.warn('fxtwitter failed', e); }
   // 2) vxTwitter API（予備）
   const j = await fetchJson(`https://api.vxtwitter.com/Twitter/status/${id}`);
-  const photos = (j.media_extended || []).filter((m) => m.type === 'image').map((m) => m.url);
-  return { author: j.user_screen_name || 'x', photos };
+  const items = (j.media_extended || []).map((x) => x.type === 'image'
+    ? { kind: 'photo', url: x.url }
+    : { kind: x.type === 'gif' ? 'gif' : 'video', url: /\.m3u8/.test(x.url) ? null : x.url,
+        width: x.size?.width, height: x.size?.height, thumb: x.thumbnail_url });
+  return { author: j.user_screen_name || 'x', items };
+}
+
+// 進捗つきダウンロード
+async function fetchWithProgress(url, onProgress) {
+  const r = await fetch(url);
+  if (!r.ok) throw new Error('ダウンロードに失敗しました（HTTP ' + r.status + '）');
+  const total = Number(r.headers.get('content-length')) || 0;
+  if (!r.body || !total) return r.blob();
+  const reader = r.body.getReader();
+  const chunks = [];
+  let got = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    chunks.push(value);
+    got += value.length;
+    onProgress(got, total);
+  }
+  return new Blob(chunks, { type: r.headers.get('content-type') || 'video/mp4' });
 }
 
 // ---------- 保存 ----------
@@ -213,7 +248,8 @@ function finishCard(el, out) {
   const mb = (out.blob.size / 1024 / 1024).toFixed(1);
   el.status.textContent = `完了（${mb}MB）` + (isTouch ? '' : ' — ダウンロードしました');
   el.save.disabled = false;
-  el.save.textContent = isTouch ? '写真に保存' : '再保存';
+  const isVideo = out.filename.endsWith('.mp4');
+  el.save.textContent = isTouch ? (isVideo ? '動画を保存' : '写真に保存') : '再保存';
   el.save.onclick = () => saveFiles([out]);
 }
 
@@ -247,33 +283,60 @@ function groupBox(title, count) {
   return { box, allBtn };
 }
 
+const KIND_LABEL = { photo: '写真', video: '動画', gif: 'GIF' };
+
+// 動画・GIF：Xにある最高画質のMP4をそのまま保存（アップスケールはしない）
+async function processVideo(el, item, baseName) {
+  if (item.thumb) { el.img.crossOrigin = 'anonymous'; el.img.src = item.thumb; }
+  el.badge.textContent = item.kind === 'gif' ? 'GIF・最高画質' : '動画・最高画質';
+  el.badge.classList.add('orig');
+  el.dims.textContent = item.width ? `${item.width}×${item.height}（Xにある最高画質）` : 'Xにある最高画質';
+  if (!item.url) throw new Error('この動画は保存に対応していない形式です');
+  el.status.textContent = '動画をダウンロード中…';
+  const blob = await fetchWithProgress(item.url, (got, total) => {
+    setProgress(el, got / total);
+    el.status.textContent = `動画をダウンロード中… ${Math.round(got / total * 100)}%（${(got / 1048576).toFixed(1)} / ${(total / 1048576).toFixed(1)}MB）`;
+  });
+  return { blob, filename: `${baseName}.mp4` };
+}
+
 async function runTweet(input) {
   const t = parseTweet(input);
   if (!t) { msg('ツイートのURLを認識できませんでした。x.com/ユーザー名/status/数字 の形式のURLを貼ってください。', true); return; }
 
   const loading = msg('ツイートを読み込み中…');
   let info;
-  try { info = await getTweetPhotos(t.id); }
+  try { info = await getTweetMedia(t.id); }
   catch (e) { loading.remove(); msg('ツイートを取得できませんでした（削除済み・鍵アカウント・センシティブ設定などの可能性があります）。', true); return; }
   loading.remove();
 
-  let photos = info.photos;
-  if (t.photo && photos[t.photo - 1]) photos = [photos[t.photo - 1]];
-  if (!photos.length) { msg('このツイートには写真がありません。', true); return; }
+  // 番号つきで保持（…/photo/2 や …/video/1 のURLならその1つだけ）
+  let items = info.items.map((it, i) => ({ ...it, n: i + 1 }));
+  if (t.index && items[t.index - 1]) items = [items[t.index - 1]];
+  if (!items.length) { msg('このツイートには写真・動画がありません。', true); return; }
 
-  const { box, allBtn } = groupBox(`@${info.author} のツイート（写真${photos.length}枚）`, photos.length);
-  const cards = photos.map((_, i) => makeCard(box, `${t.photo || i + 1}枚目`));
+  const counts = { photo: 0, video: 0, gif: 0 };
+  items.forEach((it) => counts[it.kind]++);
+  const summary = [counts.photo && `写真${counts.photo}枚`, counts.video && `動画${counts.video}本`, counts.gif && `GIF${counts.gif}本`]
+    .filter(Boolean).join('・');
+  const { box, allBtn } = groupBox(`@${info.author} のツイート（${summary}）`, items.length);
+  const cards = items.map((it) => makeCard(box, `${it.n}. ${KIND_LABEL[it.kind]}`));
   const outs = [];
 
-  for (let i = 0; i < photos.length; i++) {
+  for (let i = 0; i < items.length; i++) {
     const el = cards[i];
+    const it = items[i];
+    const base = `${info.author}_${t.id}_${it.n}`;
     try {
-      const o = toOrigUrl(photos[i]);
-      const r = await fetch(o.url);
-      if (!r.ok) throw new Error('画像を取得できませんでした（HTTP ' + r.status + '）');
-      const blob = await r.blob();
-      const base = `${info.author}_${t.id}_${t.photo || i + 1}`;
-      const out = await processImage(el, blob, base, o.ext);
+      let out;
+      if (it.kind === 'photo') {
+        const o = toOrigUrl(it.url);
+        const r = await fetch(o.url);
+        if (!r.ok) throw new Error('画像を取得できませんでした（HTTP ' + r.status + '）');
+        out = await processImage(el, await r.blob(), base, o.ext);
+      } else {
+        out = await processVideo(el, it, base);
+      }
       outs.push(out);
       finishCard(el, out);
       if (!isTouch) saveFiles([out]);

@@ -1,7 +1,7 @@
 {
   "name": "X Photo 4K",
   "short_name": "Photo 4K",
-  "description": "X（Twitter）の写真を4K高画質で保存",
+  "description": "X（Twitter）の写真を4K・動画を最高画質で保存",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",

@@ -89,7 +89,7 @@ button:disabled { cursor: default; opacity: .45; }
 .item.done .status { color: var(--ok); }
 .item.failed .status { color: var(--err); }
 
-.how { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; margin-top: 26px; }
+.how { display: grid; grid-template-columns: repeat(2, 1fr); gap: 10px; margin-top: 26px; }
 .how-item { background: rgba(20,24,33,.6); border: 1px solid var(--line); border-radius: 14px; padding: 12px; }
 .how-item b { display: block; font-size: 13px; }
 .how-item span { display: block; font-size: 12px; color: var(--muted); }
